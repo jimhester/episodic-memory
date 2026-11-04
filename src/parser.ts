@@ -62,7 +62,7 @@ interface OmpJsonlLine {
   cwd?: string;
   payload?: any;
   message?: {
-    role?: 'user' | 'assistant';
+    role?: string;
     content?: string | Array<any>;
   };
 }
@@ -646,7 +646,8 @@ async function parseOpencodeConversation(
 interface OmpNode {
   id: string;
   parentId?: string;
-  role: 'user' | 'assistant';
+  /** Set for user/assistant messages; other entries only link the tree. */
+  role?: 'user' | 'assistant';
   text: string;
   timestamp: string;
   lineNumber: number;
@@ -671,16 +672,19 @@ function extractOmpText(content: unknown): string {
  * Parse an Oh My Pi (OMP) pi-lineage transcript.
  *
  * OMP entries form a TREE via id/parentId; the real conversation is the active
- * path from the current leaf back to the root. Active-leaf rule: the last
- * `type:"message"` entry in file order. Transcripts are append-only, so the
- * most recently written message is the current tip; abandoned/regenerated
- * branches remain earlier in the file but are not on the leaf's parentId chain.
- * We follow parentId from that leaf up to the root (a message whose parentId is
- * null/absent or not present in the file), then reverse to root->leaf order and
- * linearize. Because parents are always written before their children, line
- * numbers stay monotonic along the chain, keeping the #152 high-water mark and
- * #139 byte-cap correct. A streaming single pass can't do the leaf->root walk,
- * so we read every line with its line number first, then walk the tree.
+ * path from the current leaf back to the root. Every entry with an id is a tree
+ * node — settings changes, custom records, and toolResult messages sit on the
+ * chain between turns — but only user/assistant messages contribute text.
+ * Active-leaf rule: the last `type:"message"` entry in file order. Transcripts
+ * are append-only, so the most recently written message is the current tip;
+ * abandoned/regenerated branches remain earlier in the file but are not on the
+ * leaf's parentId chain. We follow parentId from that leaf up to the root (an
+ * entry whose parentId is null/absent or not present in the file), then reverse
+ * to root->leaf order and linearize. Because parents are always written before
+ * their children, line numbers stay monotonic along the chain, keeping the #152
+ * high-water mark and #139 byte-cap correct. A streaming single pass can't do
+ * the leaf->root walk, so we read every line with its line number first, then
+ * walk the tree.
  */
 async function parseOmpConversation(
   filePath: string,
@@ -721,21 +725,24 @@ async function parseOmpConversation(
       continue;
     }
 
-    // Skip title/session_init/custom line types and malformed messages.
-    if (parsed.type !== 'message' || !parsed.message || !parsed.message.role || !parsed.id) {
+    if (!parsed.id) {
       continue;
     }
 
+    const role = parsed.type === 'message' ? parsed.message?.role : undefined;
+    const isTurn = role === 'user' || role === 'assistant';
     const node: OmpNode = {
       id: parsed.id,
       parentId: parsed.parentId ?? undefined,
-      role: parsed.message.role,
-      text: extractOmpText(parsed.message.content),
+      role: isTurn ? role : undefined,
+      text: isTurn ? extractOmpText(parsed.message!.content) : '',
       timestamp: parsed.timestamp || headerTimestamp || new Date().toISOString(),
       lineNumber
     };
     nodesById.set(node.id, node);
-    leafId = node.id; // the last message wins as the active leaf
+    if (parsed.type === 'message' && role) {
+      leafId = node.id; // the last message wins as the active leaf
+    }
   }
 
   // Walk from the active leaf back to the root, guarding against cycles.

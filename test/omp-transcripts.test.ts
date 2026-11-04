@@ -244,6 +244,73 @@ describe('OMP (Oh My Pi) transcript parser', () => {
       lineEnd: 5,
     });
   });
+
+  it('walks the parent chain through non-message entries and tool results', async () => {
+    // Real OMP chains every entry by parentId: settings changes, custom records,
+    // and toolResult messages sit between user and assistant turns.
+    const transcriptPath = join(testDir, 'omp-interleaved.jsonl');
+    const lines = [
+      // L1
+      { type: 'session', version: 3, id: 'omp_sess_chain', timestamp: '2026-05-01T00:00:00Z', cwd: '/work/chain' },
+      // L2
+      { type: 'model_change', id: 'm1', parentId: null, timestamp: '2026-05-01T00:00:00Z', model: 'anthropic/x' },
+      // L3
+      { type: 'thinking_level_change', id: 't1', parentId: 'm1', timestamp: '2026-05-01T00:00:00Z', thinkingLevel: 'low' },
+      // L4 — user
+      {
+        type: 'message', id: 'u1', parentId: 't1', timestamp: '2026-05-01T00:00:01Z',
+        message: { role: 'user', content: [{ type: 'text', text: 'List the files.' }] },
+      },
+      // L5 — assistant tool call (no text)
+      {
+        type: 'message', id: 'a1', parentId: 'u1', timestamp: '2026-05-01T00:00:02Z',
+        message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] },
+      },
+      // L6
+      { type: 'custom', customType: 'tool_execution_start', id: 'x1', parentId: 'a1', timestamp: '2026-05-01T00:00:02Z' },
+      // L7 — tool result
+      {
+        type: 'message', id: 'r1', parentId: 'x1', timestamp: '2026-05-01T00:00:03Z',
+        message: { role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: 'a.txt b.txt' }] },
+      },
+      // L8 — assistant answer
+      {
+        type: 'message', id: 'a2', parentId: 'r1', timestamp: '2026-05-01T00:00:04Z',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'There are two files.' }] },
+      },
+      // L9 — user follow-up behind another settings change
+      { type: 'thinking_level_change', id: 't2', parentId: 'a2', timestamp: '2026-05-01T00:00:05Z', thinkingLevel: 'high' },
+      // L10
+      {
+        type: 'message', id: 'u2', parentId: 't2', timestamp: '2026-05-01T00:00:06Z',
+        message: { role: 'user', content: [{ type: 'text', text: 'Thanks.' }] },
+      },
+      // L11
+      {
+        type: 'message', id: 'a3', parentId: 'u2', timestamp: '2026-05-01T00:00:07Z',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'You are welcome.' }] },
+      },
+    ];
+    writeLines(transcriptPath, lines);
+
+    const exchanges = await parseConversation(transcriptPath, 'fallback-project', transcriptPath);
+
+    expect(exchanges).toHaveLength(2);
+    expect(exchanges[0]).toMatchObject({
+      harness: 'omp',
+      userMessage: 'List the files.',
+      assistantMessage: 'There are two files.',
+      lineStart: 4,
+      lineEnd: 8,
+    });
+    expect(exchanges[0].assistantMessage).not.toContain('a.txt');
+    expect(exchanges[1]).toMatchObject({
+      userMessage: 'Thanks.',
+      assistantMessage: 'You are welcome.',
+      lineStart: 10,
+      lineEnd: 11,
+    });
+  });
 });
 
 describe('OMP source directory discovery', () => {
