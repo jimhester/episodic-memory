@@ -134,9 +134,10 @@ async function detectConversationHarness(filePath: string): Promise<Conversation
       if (parsed.type === undefined && maybeCursor.role && maybeCursor.message) {
         return 'cursor';
       }
-      // Cursor transcripts also contain status/error noise lines; skip them
-      // rather than misdetecting the file as a Claude conversation.
-      if (parsed.type === 'status' || parsed.type === 'error') {
+      // Cursor transcripts also contain status/error noise lines, and current
+      // OMP transcripts open with a title record before the session header;
+      // skip them rather than misdetecting the file as a Claude conversation.
+      if (parsed.type === 'status' || parsed.type === 'error' || parsed.type === 'title') {
         continue;
       }
       return 'claude';

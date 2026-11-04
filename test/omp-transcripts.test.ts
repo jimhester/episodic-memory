@@ -201,6 +201,49 @@ describe('OMP (Oh My Pi) transcript parser', () => {
       lineEnd: 5,
     });
   });
+
+  it('detects OMP when a title line precedes the session header', async () => {
+    // Current OMP writes a padded title record as line 1, before the session header.
+    const transcriptPath = join(testDir, 'omp-title-first.jsonl');
+    const lines = [
+      // L1
+      { type: 'title', v: 1, title: 'A generated title', source: 'auto', updatedAt: '2026-04-01T00:00:09Z', pad: '   ' },
+      // L2
+      { type: 'session', version: 3, id: 'omp_sess_title_first', timestamp: '2026-04-01T00:00:00Z', cwd: '/work/titled' },
+      // L3
+      { type: 'model_change', id: 'm1', parentId: null, timestamp: '2026-04-01T00:00:00Z', model: 'anthropic/x' },
+      // L4 — user
+      {
+        type: 'message',
+        id: 'u1',
+        parentId: 'm1',
+        timestamp: '2026-04-01T00:00:01Z',
+        message: { role: 'user', content: [{ type: 'text', text: 'Is a leading title line OK?' }] },
+      },
+      // L5 — assistant leaf
+      {
+        type: 'message',
+        id: 'a1',
+        parentId: 'u1',
+        timestamp: '2026-04-01T00:00:02Z',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'Yes, it is still OMP.' }] },
+      },
+    ];
+    writeLines(transcriptPath, lines);
+
+    const exchanges = await parseConversation(transcriptPath, 'fallback-project', transcriptPath);
+
+    expect(exchanges).toHaveLength(1);
+    expect(exchanges[0]).toMatchObject({
+      harness: 'omp',
+      sessionId: 'omp_sess_title_first',
+      project: 'titled',
+      userMessage: 'Is a leading title line OK?',
+      assistantMessage: 'Yes, it is still OMP.',
+      lineStart: 4,
+      lineEnd: 5,
+    });
+  });
 });
 
 describe('OMP source directory discovery', () => {
