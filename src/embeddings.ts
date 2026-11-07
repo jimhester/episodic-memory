@@ -52,6 +52,10 @@ export function resolveIntraOpThreads(): number | null {
 }
 
 let embeddingPipeline: FeatureExtractionPipeline | null = null;
+// The in-flight load, shared so concurrent first callers (several MCP sessions
+// in one shared server) load the model once. Cleared on failure so a later
+// call can retry.
+let embeddingPipelineLoad: Promise<void> | null = null;
 
 /**
  * Thrown when the embedding backend can't be loaded. The most common cause is
@@ -70,6 +74,14 @@ export class EmbeddingsUnavailableError extends Error {
 
 export async function initEmbeddings(): Promise<void> {
   if (embeddingPipeline) return;
+  embeddingPipelineLoad ??= loadEmbeddings().catch((error) => {
+    embeddingPipelineLoad = null;
+    throw error;
+  });
+  return embeddingPipelineLoad;
+}
+
+async function loadEmbeddings(): Promise<void> {
 
   // Load @huggingface/transformers lazily. Its module graph eagerly requires
   // `sharp`, so a static top-level import would crash *every* consumer of this

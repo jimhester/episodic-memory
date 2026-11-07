@@ -8,7 +8,9 @@
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
+  CallToolRequest,
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
@@ -23,6 +25,9 @@ import {
 import { formatConversationAsMarkdown } from './show.js';
 import { VERSION } from './version.js';
 import fs from 'fs';
+import { randomUUID } from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 
 // Zod Schemas for Input Validation
 
@@ -123,23 +128,9 @@ function handleError(error: unknown): string {
   return `Error: ${String(error)}`;
 }
 
-// Create MCP Server
+// Tool Handlers
 
-const server = new Server(
-  {
-    name: 'episodic-memory',
-    version: VERSION,
-  },
-  {
-    capabilities: {
-      tools: {},
-    },
-  }
-);
-
-// Register Tools
-
-server.setRequestHandler(ListToolsRequestSchema, async () => {
+const handleListTools = async () => {
   return {
     tools: [
       {
@@ -198,11 +189,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
     ],
   };
-});
+};
 
 // Handle Tool Calls
 
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
+const handleCallTool = async (request: CallToolRequest) => {
   try {
     const { name, arguments: args } = request.params;
 
@@ -321,15 +312,116 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       isError: true,
     };
   }
-});
+};
+
+// Create MCP Server. An SDK Server binds to a single transport, so HTTP mode
+// creates one per client session; all sessions share this process's search
+// index and embedding model.
+
+function createServer(): Server {
+  const server = new Server(
+    {
+      name: 'episodic-memory',
+      version: VERSION,
+    },
+    {
+      capabilities: {
+        tools: {},
+      },
+    }
+  );
+  server.setRequestHandler(ListToolsRequestSchema, handleListTools);
+  server.setRequestHandler(CallToolRequestSchema, handleCallTool);
+  return server;
+}
+
+// HTTP Mode: one long-running server shared by every MCP client on this host,
+// instead of a process per client. Listens on loopback only.
+
+const DEFAULT_HTTP_PORT = 47231;
+
+function sendJsonRpcError(res: http.ServerResponse, status: number, message: string) {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message }, id: null }));
+}
+
+async function serveHttp(host: string, port: number) {
+  const transports = new Map<string, StreamableHTTPServerTransport>();
+  const allowedHosts: string[] = [];
+
+  const httpServer = http.createServer(async (req, res) => {
+    try {
+      if (new URL(req.url ?? '/', 'http://localhost').pathname !== '/mcp') {
+        sendJsonRpcError(res, 404, 'Not found; the MCP endpoint is /mcp');
+        return;
+      }
+      const sessionId = req.headers['mcp-session-id'];
+      let transport = typeof sessionId === 'string' ? transports.get(sessionId) : undefined;
+      if (!transport) {
+        if (sessionId !== undefined) {
+          // Unknown session (e.g. the service restarted): 404 tells the client to re-initialize.
+          sendJsonRpcError(res, 404, 'Session not found');
+          return;
+        }
+        const created: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: () => randomUUID(),
+          onsessioninitialized: (id) => {
+            transports.set(id, created);
+          },
+          enableDnsRebindingProtection: true,
+          allowedHosts,
+        });
+        created.onclose = () => {
+          if (created.sessionId) transports.delete(created.sessionId);
+        };
+        await createServer().connect(created);
+        transport = created;
+      }
+      await transport.handleRequest(req, res);
+    } catch (error) {
+      console.error('HTTP request error:', error);
+      if (!res.headersSent) sendJsonRpcError(res, 500, 'Internal server error');
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    httpServer.once('error', reject);
+    httpServer.listen(port, host, () => resolve());
+  });
+  const bound = (httpServer.address() as AddressInfo).port;
+  allowedHosts.push(`${host}:${bound}`, `localhost:${bound}`, `127.0.0.1:${bound}`);
+  console.error(`Episodic Memory MCP server listening on http://${host}:${bound}/mcp`);
+
+  const shutdown = () => {
+    for (const transport of transports.values()) void transport.close();
+    httpServer.close(() => process.exit(0));
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+}
+
+function argValue(args: string[], flag: string): string | undefined {
+  const i = args.indexOf(flag);
+  return i >= 0 ? args[i + 1] : undefined;
+}
 
 // Main Function
 
 async function main() {
+  const args = process.argv.slice(2);
+  if (args.includes('--http')) {
+    const port = Number(argValue(args, '--port') ?? process.env.EPISODIC_MEMORY_PORT ?? DEFAULT_HTTP_PORT);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new Error(`Invalid --port: ${argValue(args, '--port') ?? process.env.EPISODIC_MEMORY_PORT}`);
+    }
+    await serveHttp(argValue(args, '--host') ?? '127.0.0.1', port);
+    return;
+  }
+
   console.error('Episodic Memory MCP server running via stdio');
 
   const transport = new StdioServerTransport();
-  await server.connect(transport);
+  await createServer().connect(transport);
 }
 
 // Run the Server

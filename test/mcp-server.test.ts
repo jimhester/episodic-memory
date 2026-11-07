@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -120,5 +123,83 @@ describe('MCP search tool', () => {
       mode: 'text',
     });
     expect(existsSync(testDbPath)).toBe(true);
+  });
+});
+
+describe('MCP server in shared HTTP mode', () => {
+  let server: ChildProcess | undefined;
+  let url: URL;
+  let testDir: string | undefined;
+  const clients: Client[] = [];
+
+  async function connectClient(): Promise<Client> {
+    const client = new Client({ name: 'episodic-memory-http-test', version: '1.0.0' }, { capabilities: {} });
+    await client.connect(new StreamableHTTPClientTransport(url));
+    clients.push(client);
+    return client;
+  }
+
+  beforeAll(async () => {
+    testDir = mkdtempSync(join(tmpdir(), 'episodic-memory-mcp-http-'));
+    mkdirSync(join(testDir, 'archive'), { recursive: true });
+    mkdirSync(join(testDir, 'projects'), { recursive: true });
+    server = spawn(process.execPath, [serverPath, '--http', '--port', '0'], {
+      env: { PATH: process.env.PATH ?? '', ...buildMcpTestEnv(testDir) },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let stderr = '';
+    server.stderr!.setEncoding('utf8');
+    for await (const chunk of server.stderr!) {
+      stderr += chunk;
+      const match = stderr.match(/listening on (http:\/\/\S+\/mcp)/);
+      if (match) {
+        url = new URL(match[1]);
+        break;
+      }
+    }
+    expect(url).toBeDefined();
+  });
+
+  afterAll(async () => {
+    try {
+      await Promise.all(clients.map((client) => client.close()));
+      if (server && server.exitCode === null) {
+        server.kill('SIGTERM');
+        await once(server, 'exit');
+      }
+    } finally {
+      if (testDir) {
+        rmSync(testDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('serves concurrent clients from one process', async () => {
+    const [first, second] = await Promise.all([connectClient(), connectClient()]);
+    const results = await Promise.all(
+      [first, second].map((client) =>
+        client.callTool({
+          name: 'search',
+          arguments: { query: 'shared server query', mode: 'text', limit: 1, response_format: 'json' },
+        })
+      )
+    );
+    for (const result of results) {
+      expect(result.isError).toBeFalsy();
+      expect(JSON.parse(getTextContent(result.content as ToolContent[]))).toMatchObject({ mode: 'text' });
+    }
+  });
+
+  it('answers an unknown session with 404 so clients re-initialize after a restart', async () => {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-session-id': 'not-a-session',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(response.status).toBe(404);
   });
 });
