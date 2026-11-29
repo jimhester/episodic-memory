@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, statSync, utimesSync, ex
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { syncConversations } from '../src/sync.js';
+import { readArchiveText } from '../src/archive-io.js';
 import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
 
@@ -51,8 +52,34 @@ describe('sync command', () => {
     expect(result.skipped).toBe(0);
 
     // Verify file was copied
-    const destFile = join(destDir, 'project-a', 'test.jsonl');
+    const destFile = join(destDir, 'project-a', 'test.jsonl.zst');
     expect(statSync(destFile).isFile()).toBe(true);
+  });
+
+  it('archives a stripped, compressed copy with the source line count and mtime', async () => {
+    mkdirSync(join(sourceDir, 'project-a'), { recursive: true });
+    const testFile = join(sourceDir, 'project-a', 'test.jsonl');
+    const image = JSON.stringify({
+      type: 'user',
+      message: {
+        role: 'user',
+        content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo'.padEnd(20000, 'A') } }],
+      },
+    });
+    writeFileSync(testFile, transcriptContent('first') + image + '\n' + 'not json\n' + transcriptContent('last'), 'utf-8');
+    const when = new Date('2026-02-03T04:05:06.789Z');
+    utimesSync(testFile, when, when);
+
+    await syncConversations(sourceDir, destDir, { skipIndex: true, skipSummaries: true });
+
+    const destFile = join(destDir, 'project-a', 'test.jsonl.zst');
+    expect(readdirSync(join(destDir, 'project-a'))).toEqual(['test.jsonl.zst']);
+    const lines = readArchiveText(destFile).split('\n');
+    expect(lines).toHaveLength(5); // 4 lines + trailing newline
+    expect(lines[1]).toContain('<image omitted: image/png, 15 KB>');
+    expect(lines[2]).toBe('not json');
+    expect(statSync(destFile).mtimeMs).toBeGreaterThanOrEqual(when.getTime());
+    expect(statSync(destFile).mtimeMs - when.getTime()).toBeLessThan(2);
   });
 
   it('should skip files that have not been modified', async () => {
@@ -128,7 +155,7 @@ describe('sync command', () => {
 
     expect(result.copied).toBe(1);
     expect(existsSync(join(destDir, 'project-a'))).toBe(false);
-    expect(existsSync(join(destDir, 'project-b', 'test2.jsonl'))).toBe(true);
+    expect(existsSync(join(destDir, 'project-b', 'test2.jsonl.zst'))).toBe(true);
   });
 
   it('skips message-less transcripts (summarizer-spawned ai-title stubs)', async () => {
@@ -144,8 +171,8 @@ describe('sync command', () => {
 
     expect(result.copied).toBe(1);
     expect(result.skipped).toBe(1);
-    expect(existsSync(join(destDir, 'project-a', 'stub.jsonl'))).toBe(false);
-    expect(existsSync(join(destDir, 'project-a', 'real.jsonl'))).toBe(true);
+    expect(existsSync(join(destDir, 'project-a', 'stub.jsonl.zst'))).toBe(false);
+    expect(existsSync(join(destDir, 'project-a', 'real.jsonl.zst'))).toBe(true);
   });
 
   it('queues summaries for transcripts whose filename has no UUID (subagent transcripts)', async () => {

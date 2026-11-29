@@ -23,6 +23,7 @@ import {
   SearchOptions,
 } from './search.js';
 import { formatConversationAsMarkdown } from './show.js';
+import { readArchiveText, resolveExistingArchivePath } from './archive-io.js';
 import { VERSION } from './version.js';
 import fs from 'fs';
 import { randomUUID } from 'node:crypto';
@@ -276,13 +277,14 @@ const handleCallTool = async (request: CallToolRequest) => {
     if (name === 'read') {
       const params = ShowConversationInputSchema.parse(args);
 
-      // Verify file exists
-      if (!fs.existsSync(params.path)) {
+      // Verify file exists (a compacted archive file may be asked for by its old .jsonl name)
+      const archiveFile = resolveExistingArchivePath(params.path);
+      if (!fs.existsSync(archiveFile)) {
         throw new Error(`File not found: ${params.path}`);
       }
 
       // Read and format conversation with optional line range
-      const jsonlContent = fs.readFileSync(params.path, 'utf-8');
+      const jsonlContent = readArchiveText(archiveFile);
       const markdownContent = formatConversationAsMarkdown(
         jsonlContent,
         params.startLine,

@@ -1,3 +1,4 @@
+import { isArchiveFileName } from './archive-io.js';
 import os from 'os';
 import path from 'path';
 import fs from 'fs';
@@ -115,19 +116,19 @@ export function getConversationSourceDirs(only) {
  * usual case; this parameter handles nested directories like `subagents/`
  * inside session UUIDs (#80).
  */
-export function findJsonlFiles(dir, excludedDirNames) {
+export function findJsonlFiles(dir, excludedDirNames, matches = name => name.endsWith('.jsonl')) {
     const results = [];
     try {
         const entries = fs.readdirSync(dir, { withFileTypes: true });
         for (const entry of entries) {
-            if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+            if (entry.isFile() && matches(entry.name)) {
                 results.push(entry.name);
             }
             else if (entry.isDirectory()) {
                 if (excludedDirNames?.has(entry.name))
                     continue;
                 const subDir = path.join(dir, entry.name);
-                for (const f of findJsonlFiles(subDir, excludedDirNames)) {
+                for (const f of findJsonlFiles(subDir, excludedDirNames, matches)) {
                     results.push(path.join(entry.name, f));
                 }
             }
@@ -137,6 +138,13 @@ export function findJsonlFiles(dir, excludedDirNames) {
         // Directory might not be readable
     }
     return results;
+}
+/**
+ * Recursively find archive files (`.jsonl.zst`, plus legacy plain `.jsonl`
+ * not yet compacted) under a directory. Same contract as findJsonlFiles.
+ */
+export function findArchiveFiles(dir, excludedDirNames) {
+    return findJsonlFiles(dir, excludedDirNames, isArchiveFileName);
 }
 /**
  * statSync that follows symlinks but returns null instead of throwing when

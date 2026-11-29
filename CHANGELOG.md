@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+The conversation archive shrinks by more than 10x.
+
+### Changed
+
+- Archived conversations are stored as compressed `.jsonl.zst` files, and screenshots, generated images, PDFs and encrypted reasoning blobs are replaced by short placeholders. None of that is searched or shown, and it was about three quarters of the archive: in testing, a 24 GB archive of 10,392 conversations came to 0.5 GB. Search results, `show` and the `read` tool work on the new files the same way, with the same line numbers.
+- Node.js 22.15 or newer is now required (compression uses Node's built-in zstd).
+
+### Added
+
+- `episodic-memory compact-archive` converts an existing archive in place (`--dry-run` shows the new size first). It can be interrupted and re-run safely, and your search index and summaries carry over. Until you run it, existing archive files keep working.
+
 ## [1.6.0] - 2026-09-08
 
 Adds a fifth conversation source, an off switch for automatic syncing, and two fixes for real-world resource problems.

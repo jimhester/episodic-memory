@@ -1,5 +1,5 @@
 import fs from 'fs';
-import readline from 'readline';
+import { exchangeIdPath, readArchiveLines } from './archive-io.js';
 import path from 'path';
 import { ConversationExchange, ConversationHarness, ToolCall } from './types.js';
 import crypto from 'crypto';
@@ -91,11 +91,7 @@ interface ExchangeBuilder {
 }
 
 async function detectConversationHarness(filePath: string): Promise<ConversationHarness> {
-  const fileStream = fs.createReadStream(filePath);
-  const rl = readline.createInterface({
-    input: fileStream,
-    crlfDelay: Infinity
-  });
+  const rl = readArchiveLines(filePath);
 
   for await (const line of rl) {
     if (!line.trim()) continue;
@@ -176,11 +172,7 @@ async function parseClaudeConversation(
   archivePath: string
 ): Promise<ConversationExchange[]> {
   const exchanges: ConversationExchange[] = [];
-  const fileStream = fs.createReadStream(filePath);
-  const rl = readline.createInterface({
-    input: fileStream,
-    crlfDelay: Infinity
-  });
+  const rl = readArchiveLines(filePath);
 
   let lineNumber = 0;
   let currentExchange: ExchangeBuilder | null = null;
@@ -189,7 +181,7 @@ async function parseClaudeConversation(
     if (currentExchange && currentExchange.assistantMessages.length > 0) {
       const exchangeId = crypto
         .createHash('md5')
-        .update(`${archivePath}:${currentExchange.userLine}-${currentExchange.lastAssistantLine}`)
+        .update(`${exchangeIdPath(archivePath)}:${currentExchange.userLine}-${currentExchange.lastAssistantLine}`)
         .digest('hex');
 
       // Update tool call exchange IDs
@@ -480,11 +472,7 @@ async function parseOpencodeConversation(
   archivePath: string
 ): Promise<ConversationExchange[]> {
   const exchanges: ConversationExchange[] = [];
-  const fileStream = fs.createReadStream(filePath);
-  const rl = readline.createInterface({
-    input: fileStream,
-    crlfDelay: Infinity
-  });
+  const rl = readArchiveLines(filePath);
 
   let lineNumber = 0;
   let sessionId: string | undefined;
@@ -514,7 +502,7 @@ async function parseOpencodeConversation(
       applyMetadataToCurrentExchange();
       const exchangeId = crypto
         .createHash('md5')
-        .update(`${archivePath}:${currentExchange.userLine}-${currentExchange.lastAssistantLine}`)
+        .update(`${exchangeIdPath(archivePath)}:${currentExchange.userLine}-${currentExchange.lastAssistantLine}`)
         .digest('hex');
 
       const toolCalls = currentExchange.toolCalls.map(tc => ({
@@ -692,11 +680,7 @@ async function parseOmpConversation(
   archivePath: string
 ): Promise<ConversationExchange[]> {
   const exchanges: ConversationExchange[] = [];
-  const fileStream = fs.createReadStream(filePath);
-  const rl = readline.createInterface({
-    input: fileStream,
-    crlfDelay: Infinity
-  });
+  const rl = readArchiveLines(filePath);
 
   let sessionId: string | undefined;
   let cwd: string | undefined;
@@ -764,7 +748,7 @@ async function parseOmpConversation(
     if (currentExchange && currentExchange.assistantMessages.length > 0) {
       const exchangeId = crypto
         .createHash('md5')
-        .update(`${archivePath}:${currentExchange.userLine}-${currentExchange.lastAssistantLine}`)
+        .update(`${exchangeIdPath(archivePath)}:${currentExchange.userLine}-${currentExchange.lastAssistantLine}`)
         .digest('hex');
 
       exchanges.push({
@@ -819,11 +803,7 @@ async function parseCodexConversation(
   archivePath: string
 ): Promise<ConversationExchange[]> {
   const exchanges: ConversationExchange[] = [];
-  const fileStream = fs.createReadStream(filePath);
-  const rl = readline.createInterface({
-    input: fileStream,
-    crlfDelay: Infinity
-  });
+  const rl = readArchiveLines(filePath);
 
   let lineNumber = 0;
   let sessionId: string | undefined;
@@ -855,7 +835,7 @@ async function parseCodexConversation(
       applyMetadataToCurrentExchange();
       const exchangeId = crypto
         .createHash('md5')
-        .update(`${archivePath}:${currentExchange.userLine}-${currentExchange.lastAssistantLine}`)
+        .update(`${exchangeIdPath(archivePath)}:${currentExchange.userLine}-${currentExchange.lastAssistantLine}`)
         .digest('hex');
 
       const toolCalls = currentExchange.toolCalls.map(tc => ({
@@ -1100,14 +1080,10 @@ async function parseCursorConversation(
   archivePath: string
 ): Promise<ConversationExchange[]> {
   const exchanges: ConversationExchange[] = [];
-  const fileStream = fs.createReadStream(filePath);
-  const rl = readline.createInterface({
-    input: fileStream,
-    crlfDelay: Infinity
-  });
+  const rl = readArchiveLines(filePath);
 
   // Live Cursor transcripts carry no per-message timestamps; fall back to the
-  // file mtime (preserved from the source by sync's copyIfNewer). Legacy
+  // file mtime (preserved from the source by sync's copyToArchiveIfNewer). Legacy
   // exports from import-cursor-history embed real per-message timestamps.
   let fallbackTimestamp: string;
   try {
@@ -1128,7 +1104,7 @@ async function parseCursorConversation(
     if (currentExchange && currentExchange.assistantMessages.length > 0) {
       const exchangeId = crypto
         .createHash('md5')
-        .update(`${archivePath}:${currentExchange.userLine}-${currentExchange.lastAssistantLine}`)
+        .update(`${exchangeIdPath(archivePath)}:${currentExchange.userLine}-${currentExchange.lastAssistantLine}`)
         .digest('hex');
 
       const toolCalls = currentExchange.toolCalls.map(tc => ({

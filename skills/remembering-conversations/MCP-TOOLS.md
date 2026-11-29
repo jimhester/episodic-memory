@@ -99,14 +99,14 @@ Display a full conversation from episodic memory as markdown.
 **Read entire conversation:**
 ```typescript
 {
-  path: "/Users/name/.config/superpowers/conversation-archive/project/uuid.jsonl"
+  path: "/Users/name/.config/superpowers/conversation-archive/project/uuid.jsonl.zst"
 }
 ```
 
 **Read specific range:**
 ```typescript
 {
-  path: "/Users/name/.config/superpowers/conversation-archive/project/uuid.jsonl",
+  path: "/Users/name/.config/superpowers/conversation-archive/project/uuid.jsonl.zst",
   startLine: 100,
   endLine: 200
 }

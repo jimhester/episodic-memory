@@ -4,7 +4,8 @@ import { once } from 'node:events';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { zstdCompressSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -123,6 +124,24 @@ describe('MCP search tool', () => {
       mode: 'text',
     });
     expect(existsSync(testDbPath)).toBe(true);
+  });
+
+  it('reads a zstd-compressed archive file, also by its pre-compaction .jsonl name', async () => {
+    const projectDir = join(testDir!, 'archive', 'proj');
+    mkdirSync(projectDir, { recursive: true });
+    const jsonl = [
+      { type: 'user', uuid: 'u1', timestamp: '2026-01-01T00:00:00Z', message: { role: 'user', content: 'compressed question' } },
+      { type: 'assistant', uuid: 'a1', timestamp: '2026-01-01T00:00:01Z', message: { role: 'assistant', content: [{ type: 'text', text: 'compressed answer' }] } },
+    ].map((line) => JSON.stringify(line)).join('\n') + '\n';
+    writeFileSync(join(projectDir, 's.jsonl.zst'), zstdCompressSync(Buffer.from(jsonl)));
+
+    for (const path of [join(projectDir, 's.jsonl.zst'), join(projectDir, 's.jsonl')]) {
+      const result = await client.callTool({ name: 'read', arguments: { path } });
+      expect(result.isError).toBeFalsy();
+      const text = getTextContent(result.content as ToolContent[]);
+      expect(text).toContain('compressed question');
+      expect(text).toContain('compressed answer');
+    }
   });
 });
 

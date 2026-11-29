@@ -43,6 +43,8 @@ _Conversation ID: 216ad284-c782-45a4-b2ce-36775cdb5a6c_
 
 ## Installation
 
+Requires Node.js 22.15 or newer (the archive is compressed with Node's built-in zstd).
+
 ### As a Claude Code plugin (Recommended)
 
 The plugin provides MCP server integration, automatic session-end indexing, and seamless access to your conversation history.
@@ -315,6 +317,7 @@ Summaries are display-only: they decorate search results and are never embedded 
 
 Features:
 - Only copies new or modified files (fast on subsequent runs)
+- Archives each transcript as a zstd-compressed `.jsonl.zst` with image data and encrypted reasoning blobs replaced by short placeholders (line numbers are unchanged), typically more than ten times smaller
 - Generates embeddings for semantic search
 - Atomic operations - safe to run concurrently
 - Idempotent - safe to call repeatedly
@@ -326,6 +329,18 @@ Add to `.claude/hooks/session-end`:
 #!/bin/bash
 episodic-memory sync
 ```
+
+### `episodic-memory compact-archive`
+
+Converts a conversation archive made by an older version (plain `.jsonl` files) to the compressed `.jsonl.zst` format: image data and encrypted reasoning blobs are replaced by placeholders, files are zstd-compressed, index entries are repointed, and the originals are deleted. Summaries are untouched.
+
+```bash
+episodic-memory compact-archive --dry-run   # compute the new sizes, change nothing
+episodic-memory compact-archive             # convert the archive
+episodic-memory compact-archive --limit 50  # convert at most 50 files
+```
+
+It holds the sync lock while it runs, can be interrupted and re-run, and keeps any file whose line count would change. Until it has run, existing `.jsonl` archive files keep working and are used as-is.
 
 ### `episodic-memory stats`
 
@@ -382,7 +397,7 @@ Search indexed conversations using semantic similarity or exact text matching. S
 
 ### `episodic-memory show`
 
-Display a conversation from a JSONL file in human-readable format.
+Display a conversation from a JSONL or compressed `.jsonl.zst` file in human-readable format.
 
 **Options:**
 - `--format markdown` (default) - Plain text markdown output suitable for terminal or Claude

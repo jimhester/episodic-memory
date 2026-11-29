@@ -338,7 +338,7 @@ async function main() {
 
   const archiveRoot = path.join(memoryDir, 'conversation-archive');
   const dbPath = path.join(memoryDir, 'conversation-index', 'db.sqlite');
-  await waitFor('archived Codex JSONLs', () => countFiles(archiveRoot, '.jsonl') >= 2);
+  await waitFor('archived Codex JSONLs', () => countFiles(archiveRoot, '.jsonl.zst') >= 2);
   await waitFor('Codex summaries', () => countFiles(archiveRoot, '-summary.txt') >= 1);
   await waitFor('conversation index database', () => fs.existsSync(dbPath));
 
@@ -356,7 +356,7 @@ async function main() {
   }
 
   console.log(`Codex E2E passed in ${root}`);
-  console.log(`Archived JSONLs: ${countFiles(archiveRoot, '.jsonl')}`);
+  console.log(`Archived JSONLs: ${countFiles(archiveRoot, '.jsonl.zst')}`);
   console.log(`Summaries: ${countFiles(archiveRoot, '-summary.txt')}`);
   console.log(`Database: ${dbPath}`);
 }

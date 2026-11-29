@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { getDbPath } from './paths.js';
+import { summaryPathFor } from './archive-io.js';
 export async function getIndexStats(dbPath) {
     const resolvedDbPath = dbPath || getDbPath();
     // Check if database exists
@@ -38,7 +39,7 @@ export async function getIndexStats(dbPath) {
         const conversationPaths = db.prepare('SELECT DISTINCT archive_path FROM exchanges').all();
         let withSummariesCount = 0;
         for (const { archive_path } of conversationPaths) {
-            const summaryPath = archive_path.replace('.jsonl', '-summary.txt');
+            const summaryPath = summaryPathFor(archive_path);
             if (hasRealSummary(summaryPath)) {
                 withSummariesCount++;
             }

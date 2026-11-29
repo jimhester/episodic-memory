@@ -18,6 +18,9 @@
     "./dist/*": "./dist/*",
     "./package.json": "./package.json"
   },
+  "engines": {
+    "node": ">=22.15"
+  },
   "allowScripts": {
     "better-sqlite3": true,
     "onnxruntime-node": true,

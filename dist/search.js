@@ -2,7 +2,7 @@ import { initDatabase } from './db.js';
 import { initEmbeddings, generateQueryEmbedding } from './embeddings.js';
 import { isErroredSentinel } from './summary-sentinel.js';
 import fs from 'fs';
-import readline from 'readline';
+import { readArchiveLines, isCompressedArchive, summaryPathFor } from './archive-io.js';
 /**
  * Distance penalty (L2, in the same units as vec.distance) added to a
  * sidechain row's score so that an equally-relevant main-thread exchange
@@ -224,7 +224,7 @@ export async function searchConversations(query, options = {}) {
         const exchange = exchangeFromRow(row);
         // Try to load summary if available. Skip error sentinels (#96) so failed
         // summarizations don't surface as the conversation's summary in results.
-        const summaryPath = row.archive_path.replace('.jsonl', '-summary.txt');
+        const summaryPath = summaryPathFor(row.archive_path);
         let summary;
         if (fs.existsSync(summaryPath)) {
             const raw = fs.readFileSync(summaryPath, 'utf-8');
@@ -243,33 +243,23 @@ export async function searchConversations(query, options = {}) {
         };
     });
 }
-// Helper function to count lines in a file efficiently
-async function countLines(filePath) {
+// Line count and decoded size (KB) of an archive file; zeros if it can't be read.
+// Compressed archives report their decoded size, which is what a reader of the
+// transcript will see.
+async function getFileMetadata(filePath) {
     try {
-        const fileStream = fs.createReadStream(filePath);
-        const rl = readline.createInterface({
-            input: fileStream,
-            crlfDelay: Infinity
-        });
-        let count = 0;
-        for await (const line of rl) {
+        let lines = 0;
+        let decodedBytes = 0;
+        for await (const line of readArchiveLines(filePath)) {
+            decodedBytes += Buffer.byteLength(line, 'utf-8') + 1;
             if (line.trim())
-                count++;
+                lines++;
         }
-        return count;
+        const bytes = isCompressedArchive(filePath) ? decodedBytes : fs.statSync(filePath).size;
+        return { sizeKB: Math.round(bytes / 1024 * 10) / 10, lines }; // 1 decimal place
     }
     catch (error) {
-        return 0; // Return 0 if file can't be read
-    }
-}
-// Helper function to get file size in KB
-function getFileSizeInKB(filePath) {
-    try {
-        const stats = fs.statSync(filePath);
-        return Math.round(stats.size / 1024 * 10) / 10; // Round to 1 decimal place
-    }
-    catch (error) {
-        return 0;
+        return { sizeKB: 0, lines: 0 };
     }
 }
 export async function formatResults(results) {
@@ -306,8 +296,7 @@ export async function formatResults(results) {
             output += `   Tools: ${toolSummary}\n`;
         }
         // Get file metadata
-        const fileSizeKB = getFileSizeInKB(result.exchange.archivePath);
-        const totalLines = await countLines(result.exchange.archivePath);
+        const { sizeKB: fileSizeKB, lines: totalLines } = await getFileMetadata(result.exchange.archivePath);
         const lineRange = `${result.exchange.lineStart}-${result.exchange.lineEnd}`;
         // File information with metadata (clean format for smart tool selection)
         output += `   Lines ${lineRange} in ${result.exchange.archivePath} (${fileSizeKB}KB, ${totalLines} lines)\n\n`;
@@ -390,8 +379,7 @@ export async function formatMultiConceptResults(results, concepts) {
             output += `   Tools: ${toolSummary}\n`;
         }
         // Get file metadata
-        const fileSizeKB = getFileSizeInKB(result.exchange.archivePath);
-        const totalLines = await countLines(result.exchange.archivePath);
+        const { sizeKB: fileSizeKB, lines: totalLines } = await getFileMetadata(result.exchange.archivePath);
         const lineRange = `${result.exchange.lineStart}-${result.exchange.lineEnd}`;
         // File information with metadata (clean format for smart tool selection)
         output += `   Lines ${lineRange} in ${result.exchange.archivePath} (${fileSizeKB}KB, ${totalLines} lines)\n\n`;

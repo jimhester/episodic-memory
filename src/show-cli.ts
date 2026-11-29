@@ -1,4 +1,4 @@
-import { readFileSync } from 'fs';
+import { readArchiveText, resolveExistingArchivePath } from './archive-io.js';
 import { formatConversationAsMarkdown, formatConversationAsHTML } from './show.js';
 
 const args = process.argv.slice(2);
@@ -16,7 +16,7 @@ for (let i = 0; i < args.length; i++) {
     console.log(`
 Usage: episodic-memory show [OPTIONS] <file>
 
-Display a conversation from a JSONL file in a human-readable format.
+Display a conversation from a JSONL (or zstd-compressed .jsonl.zst) file in a human-readable format.
 
 OPTIONS:
   --format, -f FORMAT    Output format: markdown or html (default: markdown)
@@ -46,7 +46,7 @@ if (!filePath) {
 }
 
 try {
-  const jsonl = readFileSync(filePath, 'utf-8');
+  const jsonl = readArchiveText(resolveExistingArchivePath(filePath));
 
   if (format === 'html') {
     console.log(formatConversationAsHTML(jsonl));

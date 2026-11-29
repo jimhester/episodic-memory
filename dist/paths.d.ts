@@ -60,7 +60,12 @@ export declare function getConversationSourceDirs(only?: ConversationSourceHarne
  * usual case; this parameter handles nested directories like `subagents/`
  * inside session UUIDs (#80).
  */
-export declare function findJsonlFiles(dir: string, excludedDirNames?: ReadonlySet<string>): string[];
+export declare function findJsonlFiles(dir: string, excludedDirNames?: ReadonlySet<string>, matches?: (fileName: string) => boolean): string[];
+/**
+ * Recursively find archive files (`.jsonl.zst`, plus legacy plain `.jsonl`
+ * not yet compacted) under a directory. Same contract as findJsonlFiles.
+ */
+export declare function findArchiveFiles(dir: string, excludedDirNames?: ReadonlySet<string>): string[];
 /**
  * statSync that follows symlinks but returns null instead of throwing when
  * the entry cannot be stat'ed — a dangling symlink (e.g. left behind by a

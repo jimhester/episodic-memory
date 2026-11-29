@@ -44,6 +44,7 @@ COMMANDS:
   stats                  Show index statistics
   doctor                 Diagnose Claude Code or Codex integration issues
   import-cursor-history  Export legacy Cursor conversations from state.vscdb for indexing
+  compact-archive        Strip image/reasoning blobs and zstd-compress the conversation archive
 
 Run 'episodic-memory <command> --help' for command-specific help.
 
@@ -92,6 +93,10 @@ async function main() {
 
       case 'import-cursor-history':
         await runScript(join(distDir, 'cursor-import-cli.js'), args);
+        break;
+
+      case 'compact-archive':
+        await runScript(join(distDir, 'compact-archive-cli.js'), args);
         break;
 
       case '--help':

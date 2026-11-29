@@ -123,7 +123,7 @@ describe('sync: high-water mark (#152 Part A)', () => {
 
     const callsAfterFirstSync = embedSpy.mock.calls.length;
 
-    // Append a 3rd exchange and bump mtime forward so copyIfNewer copies it.
+    // Append a 3rd exchange and bump mtime forward so copyToArchiveIfNewer copies it.
     appendFileSync(srcFile, exchangeLines(3, sessionId), 'utf-8');
     const future = new Date(Date.now() + 5000);
     utimesSync(srcFile, future, future);
@@ -151,24 +151,24 @@ describe('shouldSkipConversation: fail-closed streaming marker scan (#152 Part B
     } catch {}
   });
 
-  it('finds the DO NOT INDEX marker near the end of a multi-chunk (multi-MB) file', () => {
+  it('finds the DO NOT INDEX marker near the end of a multi-chunk (multi-MB) file', async () => {
     const filePath = join(testDir, 'large-marked.jsonl');
     const filler = 'x'.repeat(3 * 1024 * 1024); // ~3 MB, spans several 1-MiB scan chunks
     writeFileSync(filePath, filler + DO_NOT_INDEX_MARKER, 'utf-8');
 
-    expect(shouldSkipConversation(filePath)).toBe(true);
+    expect(await shouldSkipConversation(filePath)).toBe(true);
   });
 
-  it('returns false for a same-size large file with no marker (streaming confirms cleanliness, not just size)', () => {
+  it('returns false for a same-size large file with no marker (streaming confirms cleanliness, not just size)', async () => {
     const filePath = join(testDir, 'large-clean.jsonl');
     const filler = 'x'.repeat(3 * 1024 * 1024);
     writeFileSync(filePath, filler, 'utf-8');
 
-    expect(shouldSkipConversation(filePath)).toBe(false);
+    expect(await shouldSkipConversation(filePath)).toBe(false);
     expect(statSync(filePath).size).toBeGreaterThanOrEqual(3 * 1024 * 1024);
   });
 
-  it('finds the marker even when it straddles an exact 1-MiB chunk boundary', () => {
+  it('finds the marker even when it straddles an exact 1-MiB chunk boundary', async () => {
     const filePath = join(testDir, 'boundary-marked.jsonl');
     const chunkBytes = 1 << 20; // 1 MiB, matches MARKER_SCAN_CHUNK_BYTES
     const markerLen = DO_NOT_INDEX_MARKER.length;
@@ -177,16 +177,16 @@ describe('shouldSkipConversation: fail-closed streaming marker scan (#152 Part B
     const filler = 'y'.repeat(fillerLen);
     writeFileSync(filePath, filler + DO_NOT_INDEX_MARKER, 'utf-8');
 
-    expect(shouldSkipConversation(filePath)).toBe(true);
+    expect(await shouldSkipConversation(filePath)).toBe(true);
   });
 
-  it('fails CLOSED (skips) on a read error, e.g. a directory path', () => {
+  it('fails CLOSED (skips) on a read error, e.g. a directory path', async () => {
     // Passing a directory to the streaming reader throws (EISDIR). On main
     // this returned false (fail open); the fix must return true (skip) instead.
-    expect(shouldSkipConversation(testDir)).toBe(true);
+    expect(await shouldSkipConversation(testDir)).toBe(true);
   });
 
-  it('fails CLOSED (skips) on a non-existent path', () => {
-    expect(shouldSkipConversation(join(testDir, 'does-not-exist.jsonl'))).toBe(true);
+  it('fails CLOSED (skips) on a non-existent path', async () => {
+    expect(await shouldSkipConversation(join(testDir, 'does-not-exist.jsonl'))).toBe(true);
   });
 });

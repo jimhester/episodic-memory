@@ -6776,12 +6776,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs5, exportName) {
+    function addFormats(ajv, list, fs6, exportName) {
       var _a3;
       var _b;
       (_a3 = (_b = ajv.opts.code).formats) !== null && _a3 !== void 0 ? _a3 : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs5[f]);
+        ajv.addFormat(f, fs6[f]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -31456,16 +31456,93 @@ var StreamableHTTPServerTransport = class {
 // src/db.ts
 import Database from "better-sqlite3";
 import path2 from "path";
-import fs2 from "fs";
+import fs3 from "fs";
 import * as sqliteVec from "sqlite-vec";
+
+// src/archive-io.ts
+import fs from "fs";
+import zlib from "zlib";
+import { pipeline } from "stream";
+var PLAIN_EXT = ".jsonl";
+var COMPRESSED_EXT = ".jsonl.zst";
+var ARCHIVE_SUFFIX_RE = /\.jsonl(?:\.zst)?$/;
+function isCompressedArchive(filePath) {
+  return filePath.endsWith(COMPRESSED_EXT);
+}
+function summaryPathFor(archivePath) {
+  return archivePath.replace(ARCHIVE_SUFFIX_RE, "-summary.txt");
+}
+function resolveExistingArchivePath(filePath) {
+  if (filePath.endsWith(PLAIN_EXT) && !fs.existsSync(filePath) && fs.existsSync(filePath + ".zst")) {
+    return filePath + ".zst";
+  }
+  return filePath;
+}
+function openArchiveStream(filePath, compressed = isCompressedArchive(filePath)) {
+  const raw = fs.createReadStream(filePath);
+  if (!compressed) return raw;
+  const decoder = zlib.createZstdDecompress();
+  pipeline(raw, decoder, () => {
+  });
+  return decoder;
+}
+function readArchiveText(filePath) {
+  const raw = fs.readFileSync(filePath);
+  return (isCompressedArchive(filePath) ? zlib.zstdDecompressSync(raw) : raw).toString("utf-8");
+}
+async function* splitLines(source) {
+  let parts = [];
+  let skipLeadingLf = false;
+  for await (const chunk of source) {
+    const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf-8") : chunk;
+    let start = 0;
+    if (skipLeadingLf) {
+      skipLeadingLf = false;
+      if (buf.length > 0 && buf[0] === 10) start = 1;
+    }
+    const hasCr = buf.includes(13);
+    let i = start;
+    while (i < buf.length) {
+      let end;
+      if (hasCr) {
+        end = i;
+        while (end < buf.length && buf[end] !== 10 && buf[end] !== 13) end++;
+        if (end === buf.length) break;
+      } else {
+        end = buf.indexOf(10, i);
+        if (end === -1) break;
+      }
+      parts.push(buf.subarray(start, end));
+      yield (parts.length === 1 ? parts[0] : Buffer.concat(parts)).toString("utf-8");
+      parts = [];
+      let next = end + 1;
+      if (buf[end] === 13) {
+        if (next < buf.length) {
+          if (buf[next] === 10) next++;
+        } else {
+          skipLeadingLf = true;
+        }
+      }
+      start = i = next;
+    }
+    if (start < buf.length) parts.push(buf.subarray(start));
+  }
+  if (parts.length > 0) {
+    yield (parts.length === 1 ? parts[0] : Buffer.concat(parts)).toString("utf-8");
+  }
+}
+function readArchiveLines(filePath, compressed) {
+  return splitLines(openArchiveStream(filePath, compressed));
+}
+var WRITE_BATCH_CHARS = 1 << 20;
 
 // src/paths.ts
 import os from "os";
 import path from "path";
-import fs from "fs";
+import fs2 from "fs";
 function ensureDir(dir) {
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+  if (!fs2.existsSync(dir)) {
+    fs2.mkdirSync(dir, { recursive: true });
   }
   return dir;
 }
@@ -31577,8 +31654,8 @@ function migrateToolCallsCascade(db) {
 function initDatabase() {
   const dbPath = getDbPath();
   const dbDir = path2.dirname(dbPath);
-  if (!fs2.existsSync(dbDir)) {
-    fs2.mkdirSync(dbDir, { recursive: true });
+  if (!fs3.existsSync(dbDir)) {
+    fs3.mkdirSync(dbDir, { recursive: true });
   }
   const db = new Database(dbPath);
   sqliteVec.load(db);
@@ -31691,12 +31768,12 @@ async function initEmbeddings() {
   return embeddingPipelineLoad;
 }
 async function loadEmbeddings() {
-  let pipeline;
+  let pipeline2;
   try {
     const transformers = await import("@huggingface/transformers");
     transformers.env.allowLocalModels = true;
     transformers.env.useBrowserCache = false;
-    pipeline = transformers.pipeline;
+    pipeline2 = transformers.pipeline;
   } catch (error62) {
     throw new EmbeddingsUnavailableError(
       `Failed to load the embedding backend (@huggingface/transformers). This usually means the native "sharp" binding could not load libvips; semantic search and indexing are unavailable until it is fixed. Underlying error: ${error62 instanceof Error ? error62.message : String(error62)}`,
@@ -31716,7 +31793,7 @@ async function loadEmbeddings() {
       interOpNumThreads: 1
     };
   }
-  embeddingPipeline = await pipeline("feature-extraction", MODEL_ID, options);
+  embeddingPipeline = await pipeline2("feature-extraction", MODEL_ID, options);
   console.error("Embedding model loaded");
 }
 async function generateEmbedding(text) {
@@ -31747,8 +31824,7 @@ function isErroredSentinel(content) {
 }
 
 // src/search.ts
-import fs3 from "fs";
-import readline from "readline";
+import fs4 from "fs";
 var SIDECHAIN_DISTANCE_PENALTY = 0.05;
 function buildSearchFilters(options) {
   const parts = [];
@@ -31922,10 +31998,10 @@ async function searchConversations(query, options = {}) {
   db.close();
   return results.map((row) => {
     const exchange = exchangeFromRow(row);
-    const summaryPath = row.archive_path.replace(".jsonl", "-summary.txt");
+    const summaryPath = summaryPathFor(row.archive_path);
     let summary;
-    if (fs3.existsSync(summaryPath)) {
-      const raw = fs3.readFileSync(summaryPath, "utf-8");
+    if (fs4.existsSync(summaryPath)) {
+      const raw = fs4.readFileSync(summaryPath, "utf-8");
       if (!isErroredSentinel(raw)) {
         summary = raw.trim();
       }
@@ -31940,28 +32016,18 @@ async function searchConversations(query, options = {}) {
     };
   });
 }
-async function countLines(filePath) {
+async function getFileMetadata(filePath) {
   try {
-    const fileStream = fs3.createReadStream(filePath);
-    const rl = readline.createInterface({
-      input: fileStream,
-      crlfDelay: Infinity
-    });
-    let count = 0;
-    for await (const line of rl) {
-      if (line.trim()) count++;
+    let lines = 0;
+    let decodedBytes = 0;
+    for await (const line of readArchiveLines(filePath)) {
+      decodedBytes += Buffer.byteLength(line, "utf-8") + 1;
+      if (line.trim()) lines++;
     }
-    return count;
+    const bytes = isCompressedArchive(filePath) ? decodedBytes : fs4.statSync(filePath).size;
+    return { sizeKB: Math.round(bytes / 1024 * 10) / 10, lines };
   } catch (error62) {
-    return 0;
-  }
-}
-function getFileSizeInKB(filePath) {
-  try {
-    const stats = fs3.statSync(filePath);
-    return Math.round(stats.size / 1024 * 10) / 10;
-  } catch (error62) {
-    return 0;
+    return { sizeKB: 0, lines: 0 };
   }
 }
 async function formatResults(results) {
@@ -31995,8 +32061,7 @@ async function formatResults(results) {
       output2 += `   Tools: ${toolSummary}
 `;
     }
-    const fileSizeKB = getFileSizeInKB(result.exchange.archivePath);
-    const totalLines = await countLines(result.exchange.archivePath);
+    const { sizeKB: fileSizeKB, lines: totalLines } = await getFileMetadata(result.exchange.archivePath);
     const lineRange = `${result.exchange.lineStart}-${result.exchange.lineEnd}`;
     output2 += `   Lines ${lineRange} in ${result.exchange.archivePath} (${fileSizeKB}KB, ${totalLines} lines)
 
@@ -32070,8 +32135,7 @@ async function formatMultiConceptResults(results, concepts) {
       output2 += `   Tools: ${toolSummary}
 `;
     }
-    const fileSizeKB = getFileSizeInKB(result.exchange.archivePath);
-    const totalLines = await countLines(result.exchange.archivePath);
+    const { sizeKB: fileSizeKB, lines: totalLines } = await getFileMetadata(result.exchange.archivePath);
     const lineRange = `${result.exchange.lineStart}-${result.exchange.lineEnd}`;
     output2 += `   Lines ${lineRange} in ${result.exchange.archivePath} (${fileSizeKB}KB, ${totalLines} lines)
 
@@ -33908,7 +33972,7 @@ function formatCursorConversationAsMarkdown(lines) {
 var VERSION = "1.6.0";
 
 // src/mcp-server.ts
-import fs4 from "fs";
+import fs5 from "fs";
 import { randomUUID } from "node:crypto";
 import http from "node:http";
 var SearchModeEnum = external_exports.enum(["vector", "text", "both"]);
@@ -34078,10 +34142,11 @@ var handleCallTool = async (request) => {
     }
     if (name === "read") {
       const params = ShowConversationInputSchema.parse(args);
-      if (!fs4.existsSync(params.path)) {
+      const archiveFile = resolveExistingArchivePath(params.path);
+      if (!fs5.existsSync(archiveFile)) {
         throw new Error(`File not found: ${params.path}`);
       }
-      const jsonlContent = fs4.readFileSync(params.path, "utf-8");
+      const jsonlContent = readArchiveText(archiveFile);
       const markdownContent = formatConversationAsMarkdown(
         jsonlContent,
         params.startLine,

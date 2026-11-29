@@ -3,6 +3,7 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 
 const MARKER = `purple-lantern-claude-e2e-${Date.now()}`;
@@ -127,13 +128,19 @@ function countFiles(root, suffix) {
   return count;
 }
 
+// Archived transcripts are zstd-compressed (.jsonl.zst).
+function readMaybeCompressed(file) {
+  const raw = fs.readFileSync(file);
+  return (file.endsWith('.zst') ? zlib.zstdDecompressSync(raw) : raw).toString('utf-8');
+}
+
 function fileTreeContains(root, needle) {
   if (!fs.existsSync(root)) return false;
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     const fullPath = path.join(root, entry.name);
     if (entry.isDirectory()) {
       if (fileTreeContains(fullPath, needle)) return true;
-    } else if (entry.isFile() && fs.readFileSync(fullPath, 'utf-8').includes(needle)) {
+    } else if (entry.isFile() && readMaybeCompressed(fullPath).includes(needle)) {
       return true;
     }
   }
@@ -240,7 +247,7 @@ async function main() {
   }
 
   console.log(`Claude E2E passed in ${root}`);
-  console.log(`Archived JSONLs: ${countFiles(archiveRoot, '.jsonl')}`);
+  console.log(`Archived JSONLs: ${countFiles(archiveRoot, '.jsonl.zst')}`);
   console.log(`Summaries: ${countFiles(archiveRoot, '-summary.txt')}`);
   console.log(`Database: ${dbPath}`);
   console.log(`Seed session: ${seed.result.session_id}`);

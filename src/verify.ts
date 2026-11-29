@@ -2,7 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { parseConversation } from './parser.js';
 import { initDatabase, getAllExchanges, getFileLastIndexed } from './db.js';
-import { getArchiveDir, getExcludedProjects, findJsonlFiles, statIfExists } from './paths.js';
+import { getArchiveDir, getExcludedProjects, findArchiveFiles, statIfExists } from './paths.js';
+import { summaryPathFor } from './archive-io.js';
 import { isErroredSentinel } from './summary-sentinel.js';
 
 export interface VerificationResult {
@@ -49,7 +50,7 @@ export async function verifyIndex(): Promise<VerificationResult> {
 
     if (!stat?.isDirectory()) continue;
 
-    const files = findJsonlFiles(projectPath, excludedDirSet);
+    const files = findArchiveFiles(projectPath, excludedDirSet);
 
     for (const file of files) {
       totalChecked++;
@@ -61,7 +62,7 @@ export async function verifyIndex(): Promise<VerificationResult> {
       const conversationPath = path.join(projectPath, file);
       foundFiles.add(conversationPath);
 
-      const summaryPath = conversationPath.replace('.jsonl', '-summary.txt');
+      const summaryPath = summaryPathFor(conversationPath);
 
       // Check for missing or errored summary. An error sentinel (#96) means a
       // previous summarization failed — verify treats it as "missing" so repair
@@ -159,7 +160,7 @@ export async function repairIndex(issues: VerificationResult): Promise<void> {
       }
 
       // Generate/update summary
-      const summaryPath = conversationPath.replace('.jsonl', '-summary.txt');
+      const summaryPath = summaryPathFor(conversationPath);
       const summary = await summarizeConversation(exchanges);
       fs.writeFileSync(summaryPath, summary, 'utf-8');
       console.log(`  Created summary: ${summary.split(/\s+/).length} words`);

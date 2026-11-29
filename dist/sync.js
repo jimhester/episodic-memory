@@ -3,6 +3,7 @@ import path from 'path';
 import { StringDecoder } from 'string_decoder';
 import { SUMMARIZER_CONTEXT_MARKER } from './constants.js';
 import { getExcludedProjects, findJsonlFiles, statIfExists } from './paths.js';
+import { copyToArchiveIfNewer, openArchiveStream, readArchiveLines, resolveArchivePath, summaryPathFor } from './archive-io.js';
 import { formatErrorSentinel, shouldQueueForSummary } from './summary-sentinel.js';
 import { getMaxMessageBytes, isOversizeExchange } from './message-size.js';
 const EXCLUSION_MARKERS = [
@@ -10,9 +11,9 @@ const EXCLUSION_MARKERS = [
     'Only use NO_INSIGHTS_FOUND',
     SUMMARIZER_CONTEXT_MARKER,
 ];
-const MARKER_SCAN_CHUNK_BYTES = 1 << 20; // 1 MiB
 /**
- * Stream and scan for any exclusion marker, carrying an overlap between
+ * Stream and scan for any exclusion marker (in a plain or compressed
+ * archive file), carrying an overlap between
  * chunks so a marker split across a boundary is still found. A single
  * fs.readFileSync(path, 'utf-8') throws ERR_STRING_TOO_LONG above Node's
  * ~512 MB max string length; the old catch returned false (fail OPEN),
@@ -20,17 +21,14 @@ const MARKER_SCAN_CHUNK_BYTES = 1 << 20; // 1 MiB
  * Streaming confirms cleanliness at any size, and a real read error now
  * fails CLOSED (skip) rather than open.
  */
-export function shouldSkipConversation(filePath) {
+export async function shouldSkipConversation(filePath) {
     const maxMarkerLen = Math.max(...EXCLUSION_MARKERS.map(m => m.length));
-    let fd;
     try {
-        fd = fs.openSync(filePath, 'r');
-        const buf = Buffer.allocUnsafe(MARKER_SCAN_CHUNK_BYTES);
         const decoder = new StringDecoder('utf8');
         let carry = '';
-        let bytesRead;
-        while ((bytesRead = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
-            const window = carry + decoder.write(buf.subarray(0, bytesRead));
+        // Archive files are zstd-compressed; openArchiveStream decodes them.
+        for await (const chunk of openArchiveStream(filePath)) {
+            const window = carry + decoder.write(chunk);
             if (EXCLUSION_MARKERS.some(marker => window.includes(marker))) {
                 return true;
             }
@@ -42,14 +40,6 @@ export function shouldSkipConversation(filePath) {
     catch {
         return true; // fail closed (#152)
     }
-    finally {
-        if (fd !== undefined) {
-            try {
-                fs.closeSync(fd);
-            }
-            catch { }
-        }
-    }
 }
 /**
  * True when a transcript contains at least one message line in any supported
@@ -60,10 +50,9 @@ export function shouldSkipConversation(filePath) {
  * messages *yet* (a session that just started) is skipped this run and picked
  * up on a later sync once it has content, since its mtime keeps advancing.
  */
-function hasConversationContent(filePath) {
+async function hasConversationContent(filePath) {
     try {
-        const content = fs.readFileSync(filePath, 'utf-8');
-        for (const line of content.split('\n')) {
+        for await (const line of readArchiveLines(filePath)) {
             if (!line.trim())
                 continue;
             try {
@@ -122,33 +111,6 @@ function hasConversationContent(filePath) {
 export function buildSyncOptionsFromEnv(env) {
     return { skipSummaries: env.EPISODIC_MEMORY_SKIP_SUMMARIES === '1' };
 }
-function copyIfNewer(src, dest) {
-    // Ensure destination directory exists
-    const destDir = path.dirname(dest);
-    if (!fs.existsSync(destDir)) {
-        fs.mkdirSync(destDir, { recursive: true });
-    }
-    // Check if destination exists and is up-to-date
-    if (fs.existsSync(dest)) {
-        const srcStat = fs.statSync(src);
-        const destStat = fs.statSync(dest);
-        if (destStat.mtimeMs >= srcStat.mtimeMs) {
-            return false; // Dest is current, skip
-        }
-    }
-    // Atomic copy: temp file + rename
-    const tempDest = dest + '.tmp.' + process.pid;
-    fs.copyFileSync(src, tempDest);
-    fs.renameSync(tempDest, dest); // Atomic on same filesystem
-    // Preserve source mtime: harnesses without per-message timestamps (Cursor
-    // agent transcripts) fall back to file mtime. Round up to the next whole
-    // millisecond — utimes can't always represent the source's sub-millisecond
-    // precision, and a dest mtime even fractionally older would defeat the
-    // skip-if-current check above on every subsequent sync.
-    const srcStat = fs.statSync(src);
-    fs.utimesSync(dest, srcStat.atimeMs / 1000, Math.ceil(srcStat.mtimeMs) / 1000);
-    return true;
-}
 export function extractSessionIdFromPath(filePath) {
     // Extract session ID from Claude filename or Codex rollout filename.
     const basename = path.basename(filePath, '.jsonl');
@@ -190,15 +152,16 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
         const files = findJsonlFiles(projectPath, excludedDirSet);
         for (const file of files) {
             const srcFile = path.join(projectPath, file);
-            const destFile = path.join(destDir, project, file);
+            // `.jsonl.zst` in the archive (or the legacy plain `.jsonl` until compact-archive converts it).
+            const destFile = resolveArchivePath(path.join(destDir, project, file));
             try {
                 // Skip message-less transcripts (summarizer-spawned stubs, sessions
                 // that haven't produced content yet) before they enter the archive.
-                if (!hasConversationContent(srcFile)) {
+                if (!(await hasConversationContent(srcFile))) {
                     result.skipped++;
                     continue;
                 }
-                const wasCopied = copyIfNewer(srcFile, destFile);
+                const wasCopied = await copyToArchiveIfNewer(srcFile, destFile);
                 if (wasCopied) {
                     result.copied++;
                     filesToIndex.push(destFile);
@@ -210,8 +173,8 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
                 // shouldQueueForSummary skips files that already have a real summary or
                 // an empty zero-exchange sentinel, and retries stale error sentinels (#96).
                 if (!options.skipSummaries) {
-                    const summaryPath = destFile.replace('.jsonl', '-summary.txt');
-                    if (shouldQueueForSummary(summaryPath) && !shouldSkipConversation(destFile)) {
+                    const summaryPath = summaryPathFor(destFile);
+                    if (shouldQueueForSummary(summaryPath) && !(await shouldSkipConversation(destFile))) {
                         // sessionId enables Claude session-resume summarization; when the
                         // filename has no UUID to extract (e.g. subagent transcripts named
                         // agent-<hex>.jsonl), queue anyway — summarizeConversation falls
@@ -262,7 +225,7 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
             for (const file of filesToIndex) {
                 try {
                     // Check for DO NOT INDEX marker
-                    if (shouldSkipConversation(file)) {
+                    if (await shouldSkipConversation(file)) {
                         continue; // Skip indexing but file is already copied
                     }
                     // High-water mark: index exchanges past the last line we've already
@@ -323,7 +286,7 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
         for (const { path: filePath, sessionId } of toSummarize) {
             if (stopBatch) {
                 try {
-                    const summaryPath = filePath.replace('.jsonl', '-summary.txt');
+                    const summaryPath = summaryPathFor(filePath);
                     fs.writeFileSync(summaryPath, formatErrorSentinel(new Error(stopBatchMessage)), 'utf-8');
                 }
                 catch { }
@@ -338,13 +301,13 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
                 const exchanges = await parseConversation(filePath, project, filePath);
                 if (exchanges.length === 0) {
                     // Skip empty conversations — write an empty -summary.txt sentinel so they aren't re-queued forever
-                    const summaryPath = filePath.replace('.jsonl', '-summary.txt');
+                    const summaryPath = summaryPathFor(filePath);
                     fs.writeFileSync(summaryPath, '', 'utf-8');
                     continue;
                 }
                 console.log(`  Summarizing ${path.basename(filePath)} (${exchanges.length} exchanges)...`);
                 const summary = await summarizeConversation(exchanges, sessionId);
-                const summaryPath = filePath.replace('.jsonl', '-summary.txt');
+                const summaryPath = summaryPathFor(filePath);
                 fs.writeFileSync(summaryPath, summary, 'utf-8');
                 result.summarized++;
             }
@@ -355,7 +318,7 @@ export async function syncConversations(sourceDir, destDir, options = {}) {
                 // text on disk for post-hoc diagnosis. Best-effort — if the sentinel
                 // write itself fails, fall through and surface the original error.
                 try {
-                    const summaryPath = filePath.replace('.jsonl', '-summary.txt');
+                    const summaryPath = summaryPathFor(filePath);
                     fs.writeFileSync(summaryPath, formatErrorSentinel(error), 'utf-8');
                 }
                 catch { }

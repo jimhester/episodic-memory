@@ -72,7 +72,7 @@ describe('sync command — embedding backend unavailable (#135)', () => {
 
     // Copying still happened — degradation is partial, not total.
     expect(result.copied).toBe(1);
-    expect(existsSync(join(destDir, 'project-a', `${sessionId}.jsonl`))).toBe(true);
+    expect(existsSync(join(destDir, 'project-a', `${sessionId}.jsonl.zst`))).toBe(true);
 
     // Nothing was indexed, because there is no embedder.
     expect(result.indexed).toBe(0);

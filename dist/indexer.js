@@ -5,6 +5,7 @@ import { parseConversation } from './parser.js';
 import { initEmbeddings, generateExchangeEmbedding } from './embeddings.js';
 import { summarizeConversation } from './summarizer.js';
 import { getArchiveDir, getExcludedProjects, getConversationSourceDirs, findJsonlFiles, statIfExists } from './paths.js';
+import { copyToArchiveIfNewer, resolveArchivePath, summaryPathFor, writeArchiveCopy } from './archive-io.js';
 import { formatErrorSentinel, shouldQueueForSummary } from './summary-sentinel.js';
 import { getMaxMessageBytes, isOversizeExchange } from './message-size.js';
 // Set max output tokens for Claude SDK (used by summarizer)
@@ -69,14 +70,13 @@ export async function indexConversations(limitToProject, maxConversations, concu
             const toProcess = [];
             for (const file of files) {
                 const sourcePath = path.join(projectPath, file);
-                const archivePath = path.join(projectArchive, file);
+                const archivePath = resolveArchivePath(path.join(projectArchive, file));
                 // Source transcripts can vanish mid-run (Claude Code cleanup). Skip loudly.
                 let exchanges;
                 try {
                     // Copy to archive (ensure parent dirs exist for subagent files)
                     if (!fs.existsSync(archivePath)) {
-                        fs.mkdirSync(path.dirname(archivePath), { recursive: true });
-                        fs.copyFileSync(sourcePath, archivePath);
+                        await writeArchiveCopy(sourcePath, archivePath);
                         console.log(`  Archived: ${file}`);
                     }
                     // Parse conversation
@@ -94,7 +94,7 @@ export async function indexConversations(limitToProject, maxConversations, concu
                     file,
                     sourcePath,
                     archivePath,
-                    summaryPath: archivePath.replace('.jsonl', '-summary.txt'),
+                    summaryPath: summaryPathFor(archivePath),
                     exchanges
                 });
             }
@@ -183,13 +183,12 @@ export async function indexSession(sessionId, concurrency = 1, noSummaries = fal
                 await initEmbeddings();
                 const projectArchive = path.join(ARCHIVE_DIR, project);
                 fs.mkdirSync(projectArchive, { recursive: true });
-                const archivePath = path.join(projectArchive, file);
+                const archivePath = resolveArchivePath(path.join(projectArchive, file));
                 // Archive + parse — source may vanish mid-run (Claude Code cleanup).
                 let exchanges;
                 try {
                     if (!fs.existsSync(archivePath)) {
-                        fs.mkdirSync(path.dirname(archivePath), { recursive: true });
-                        fs.copyFileSync(sourcePath, archivePath);
+                        await writeArchiveCopy(sourcePath, archivePath);
                     }
                     exchanges = await parseConversation(sourcePath, project, archivePath);
                 }
@@ -200,7 +199,7 @@ export async function indexSession(sessionId, concurrency = 1, noSummaries = fal
                 }
                 if (exchanges.length > 0) {
                     // Generate summary (unless --no-summaries)
-                    const summaryPath = archivePath.replace('.jsonl', '-summary.txt');
+                    const summaryPath = summaryPathFor(archivePath);
                     if (!noSummaries && shouldQueueForSummary(summaryPath)) {
                         fs.mkdirSync(path.dirname(summaryPath), { recursive: true });
                         try {
@@ -274,8 +273,8 @@ export async function indexUnprocessed(concurrency = 1, noSummaries = false) {
             for (const file of files) {
                 const sourcePath = path.join(projectPath, file);
                 const projectArchive = path.join(ARCHIVE_DIR, project);
-                const archivePath = path.join(projectArchive, file);
-                const summaryPath = archivePath.replace('.jsonl', '-summary.txt');
+                const archivePath = resolveArchivePath(path.join(projectArchive, file));
+                const summaryPath = summaryPathFor(archivePath);
                 // High-water mark: index exchanges past the last line we've already covered.
                 // Transcript JSONLs are append-only, so MAX(line_end) tells us where to resume.
                 const hw = db.prepare('SELECT COALESCE(MAX(line_end), 0) as maxLine FROM exchanges WHERE archive_path = ?').get(archivePath);
@@ -284,9 +283,7 @@ export async function indexUnprocessed(concurrency = 1, noSummaries = false) {
                 try {
                     fs.mkdirSync(path.dirname(archivePath), { recursive: true });
                     // Refresh the archive when the source may have grown beyond what we've seen.
-                    if (!fs.existsSync(archivePath) || maxIndexedLine > 0) {
-                        fs.copyFileSync(sourcePath, archivePath);
-                    }
+                    await copyToArchiveIfNewer(sourcePath, archivePath);
                     // Parse and filter to exchanges past the high-water mark
                     const exchanges = await parseConversation(sourcePath, project, archivePath);
                     const newExchanges = maxIndexedLine > 0
